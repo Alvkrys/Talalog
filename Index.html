@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>TalaLog — Vocabulario Tagalog</title>
+  <style>
+    body{font-family:system-ui,arial;margin:24px;max-width:880px}
+    header{display:flex;justify-content:space-between;align-items:center;margin-bottom:16px}
+    input,button,select{padding:8px;margin:4px 0}
+    input,select{border:1px solid #ddd;border-radius:6px}
+    button{border:1px solid #ddd;border-radius:6px;cursor:pointer}
+    .row{display:flex;gap:8px;flex-wrap:wrap}
+    .card{border:1px solid #eee;padding:12px;border-radius:8px;margin:8px 0}
+    .muted{color:#666}
+    .hidden{display:none}
+    table{width:100%;border-collapse:collapse;margin-top:10px}
+    th,td{border-bottom:1px solid #eee;padding:8px;text-align:left}
+  </style>
+</head>
+<body>
+  <header>
+    <h1>📝 TalaLog</h1>
+    <div id="userBox" class="hidden">
+      <span id="userEmail" class="muted"></span>
+      <button id="signOutBtn">Salir</button>
+    </div>
+  </header>
+
+  <!-- Auth -->
+  <section id="authSection">
+    <h3>Entrá con tu correo (OTP)</h3>
+    <div class="row">
+      <input id="email" type="email" placeholder="tu@correo.com" />
+      <button id="sendOtpBtn">Enviar código</button>
+    </div>
+    <div id="otpBox" class="row hidden">
+      <input id="otp" inputmode="numeric" maxlength="6" placeholder="Código de 6 dígitos" />
+      <button id="verifyOtpBtn">Verificar</button>
+    </div>
+    <p class="muted">Revisá tu inbox/spam. El código caduca pronto.</p>
+  </section>
+
+  <!-- App mínima -->
+  <section id="appSection" class="hidden">
+    <h3>Agregar palabra</h3>
+    <div class="row">
+      <input id="term" placeholder="Palabra en Tagalog *" />
+      <input id="meaning" placeholder="Significado (ES/EN)" />
+      <button id="addBtn">Agregar</button>
+    </div>
+
+    <h3 style="margin-top:12px">Tus palabras</h3>
+    <input id="search" placeholder="Buscar..." />
+    <table>
+      <thead><tr><th>Palabra</th><th>Significado</th><th>Fecha</th></tr></thead>
+      <tbody id="list"></tbody>
+    </table>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script>
+  // ==== CONFIG: REEMPLAZÁ AQUÍ ====
+  const SUPABASE_URL = "https://supabase.com/dashboard/project/wszrttutzsmzayzpbnjq";      // ❶ pega tu Project URL
+  const SUPABASE_ANON_KEY = "https://wszrttutzsmzayzpbnjq.supabase.co";                    // ❷ pega tu anon key
+  // =================================
+  const client = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+  // Helpers de UI
+  const qs = s => document.querySelector(s);
+  const authSection = qs('#authSection');
+  const appSection  = qs('#appSection');
+  const userBox     = qs('#userBox');
+  const userEmailEl = qs('#userEmail');
+  const listEl      = qs('#list');
+
+  // === Auth (OTP) ===
+  // Enviar OTP
+  qs('#sendOtpBtn').onclick = async () => {
+    const email = qs('#email').value.trim();
+    if (!email) return alert('Poné tu correo');
+    const { error } = await client.auth.signInWithOtp({ email, options: { shouldCreateUser: true }});
+    if (error) return alert(error.message);
+    qs('#otpBox').classList.remove('hidden');
+    alert('Código enviado. Revisá tu correo.');
+  };
+
+  // Verificar OTP
+  qs('#verifyOtpBtn').onclick = async () => {
+    const email = qs('#email').value.trim();
+    const token = qs('#otp').value.trim();
+    if (!token) return alert('Poné el código');
+    const { error } = await client.auth.verifyOtp({ email, token, type: 'email' });
+    if (error) return alert(error.message);
+    refreshAuthUI();
+  };
+
+  // Cerrar sesión
+  qs('#signOutBtn').onclick = async () => { await client.auth.signOut(); refreshAuthUI(); };
+
+  // Mantener UI según sesión
+  client.auth.onAuthStateChange(() => refreshAuthUI());
+  refreshAuthUI();
+
+  async function refreshAuthUI(){
+    const { data: { session } } = await client.auth.getSession();
+    if (session?.user){
+      userEmailEl.textContent = session.user.email || 'Usuario';
+      authSection.classList.add('hidden');
+      userBox.classList.remove('hidden');
+      appSection.classList.remove('hidden');
+      loadWords();
+    } else {
+      authSection.classList.remove('hidden');
+      userBox.classList.add('hidden');
+      appSection.classList.add('hidden');
+    }
+  }
+
+  // === App mínima: agregar + listar ===
+  qs('#addBtn').onclick = addWord;
+  qs('#search').addEventListener('input', () => loadWords());
+
+  async function addWord(){
+    const term = qs('#term').value.trim();
+    if (!term) return alert('La palabra es obligatoria');
+    const meaning = qs('#meaning').value.trim();
+    const { data: { session } } = await client.auth.getSession();
+    if (!session) return alert('Primero inicia sesión');
+
+    const { error } = await client.from('words').insert([{
+      user_id: session.user.id, term, meaning
+    }]);
+    if (error) return alert(error.message);
+    qs('#term').value = ''; qs('#meaning').value = '';
+    loadWords();
+  }
+
+  async function loadWords(){
+    const { data: { session } } = await client.auth.getSession();
+    if (!session) return;
+    const q = qs('#search').value.trim();
+    let query = client.from('words').select('*').eq('user_id', session.user.id).order('created_at', { ascending:false }).limit(200);
+    if (q) query = query.or(`term.ilike.%${q}%,meaning.ilike.%${q}%`);
+    const { data, error } = await query;
+    if (error) { alert(error.message); return; }
+    renderList(data || []);
+  }
+
+  function renderList(rows){
+    listEl.innerHTML = rows.map(r=>(
+      `<tr><td>${esc(r.term)}</td><td>${esc(r.meaning||'')}</td><td>${fmt(r.created_at)}</td></tr>`
+    )).join('') || `<tr><td colspan="3" class="muted">Sin palabras aún.</td></tr>`;
+  }
+
+  // Utils
+  function esc(s){ return (s||'').replace(/[&<>"']/g,m=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m])); }
+  function fmt(s){ if(!s) return '—'; const d=new Date(s); return d.toLocaleString(); }
+  </script>
+</body>
+</html>
